@@ -1,7 +1,11 @@
 import { Router, Request, Response } from 'express';
+import dns from 'node:dns';
+import net from 'node:net';
 import nodemailer from 'nodemailer';
 import { PORTFOLIO_DATA } from '../data/portfolioData.js';
 import { loadEnvFiles } from '../config/env.js';
+
+dns.setDefaultResultOrder('ipv4first');
 
 export const contactRouter = Router();
 
@@ -428,12 +432,25 @@ contactRouter.post('/contact', async (req: Request, res: Response) => {
     }
 
     // 2) Fallback to Nodemailer SMTP (used locally or on hosts allowing outbound SMTP)
+    // Explicitly resolve IPv4 to avoid IPv6 ENETUNREACH on cloud containers (e.g. Render) without IPv6 egress
+    let connectHost = cfg.smtpHost;
+    if (net.isIP(cfg.smtpHost) === 0) {
+      try {
+        const ipv4 = await dns.promises.lookup(cfg.smtpHost, { family: 4 });
+        connectHost = ipv4.address;
+      } catch (dnsErr: any) {
+        console.warn(`[Contact API] IPv4 DNS lookup warning for ${cfg.smtpHost}:`, dnsErr?.message || dnsErr);
+      }
+    }
+
     const transporter = nodemailer.createTransport({
-      host: cfg.smtpHost,
+      host: connectHost,
       port: cfg.port,
       secure: cfg.isSecure,
       requireTLS: !cfg.isSecure && cfg.port === 587,
-      family: 4,
+      tls: {
+        servername: cfg.smtpHost
+      },
       auth: {
         user: cfg.smtpUser,
         pass: cfg.smtpPass
@@ -444,7 +461,7 @@ contactRouter.post('/contact', async (req: Request, res: Response) => {
     } as nodemailer.TransportOptions);
 
     console.log(
-      `[Contact API] Verifying SMTP connection (${cfg.smtpHost}:${cfg.port}, secure=${cfg.isSecure}, user=${cfg.smtpUser})...`
+      `[Contact API] Verifying SMTP connection (${cfg.smtpHost} -> ${connectHost}:${cfg.port}, secure=${cfg.isSecure}, user=${cfg.smtpUser})...`
     );
 
     try {
