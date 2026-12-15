@@ -13,10 +13,18 @@ import { Footer } from './components/Footer';
 import { ProjectModal } from './components/ProjectModal';
 import { AiAssistantModal } from './components/AiAssistantModal';
 import { Project } from '../backend/data/portfolioData';
+import { apiUrl, getApiBaseUrl } from './utils/api';
 
 export default function App() {
   const [activeSection, setActiveSection] = useState<string>('home');
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
+
+  // Warm up external backend (e.g. Render free tier) when deployed on GitHub Pages
+  useEffect(() => {
+    if (getApiBaseUrl()) {
+      fetch(apiUrl('/api/health')).catch(() => {});
+    }
+  }, []);
 
   const handleNavigate = (sectionId: string) => {
     setActiveSection(sectionId);

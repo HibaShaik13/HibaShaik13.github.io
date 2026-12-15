@@ -16,6 +16,7 @@ import {
   CheckCircle2,
   AlertCircle
 } from 'lucide-react';
+import { apiUrl } from '../utils/api';
 
 export const Contact: React.FC = () => {
   const [formData, setFormData] = useState({
@@ -65,7 +66,7 @@ export const Contact: React.FC = () => {
     setStatus(null);
 
     try {
-      const apiEndpoint = `${import.meta.env.VITE_API_BASE_URL || ''}/api/contact`;
+      const apiEndpoint = apiUrl('/api/contact');
       const response = await fetch(apiEndpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

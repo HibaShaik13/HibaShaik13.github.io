@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Bot, X, Send, Sparkles, Terminal, User, Shield } from 'lucide-react';
+import { apiUrl } from '../utils/api';
 
 interface ChatMessage {
   id: string;
@@ -42,7 +43,7 @@ export const AiAssistantModal: React.FC = () => {
     setLoading(true);
 
     try {
-      const response = await fetch('/api/ai/chat', {
+      const response = await fetch(apiUrl('/api/ai/chat'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt: promptText })

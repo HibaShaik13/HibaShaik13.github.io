@@ -1,11 +1,12 @@
+import { apiUrl } from './api';
+
 export const RESUME_PDF_URL = '/assets/aistudio/Shaik_Hiba_resume_6829c215.pdf';
 export const RESUME_DOWNLOAD_FILENAME = 'Hiba_Tharunnum_Shaik_Resume.pdf';
 
 export async function downloadResume(): Promise<void> {
-  const apiBase = import.meta.env.VITE_API_BASE_URL || '';
   const candidates = [
     RESUME_PDF_URL,
-    `${apiBase}/api/resume/download`,
+    apiUrl('/api/resume/download'),
   ];
 
   for (const url of candidates) {
