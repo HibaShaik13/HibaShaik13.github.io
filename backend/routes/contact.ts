@@ -36,44 +36,95 @@ function sanitizeDisplayName(name: string): string {
   return name.replace(/["\\<>]/g, '').trim() || 'Portfolio Visitor';
 }
 
-function getSmtpConfig() {
+function stripWrappingQuotes(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function getMailConfig() {
   loadEnvFiles();
 
-  const recipientEmail = (
-    process.env.EMAIL_RECEIVER ||
-    process.env.CONTACT_EMAIL ||
-    PORTFOLIO_DATA.profile.email
-  ).trim();
+  const recipientEmail =
+    stripWrappingQuotes(
+      process.env.EMAIL_RECEIVER ||
+        process.env.CONTACT_EMAIL ||
+        PORTFOLIO_DATA.profile.email
+    ) || PORTFOLIO_DATA.profile.email;
 
-  const smtpHost = (process.env.SMTP_HOST || 'smtp.gmail.com').trim();
-  const parsedPort = Number(process.env.SMTP_PORT);
+  const resendApiKey = stripWrappingQuotes(process.env.RESEND_API_KEY);
+  const resendFromEmail =
+    stripWrappingQuotes(process.env.RESEND_FROM_EMAIL) || 'onboarding@resend.dev';
+
+  const brevoApiKey = stripWrappingQuotes(process.env.BREVO_API_KEY);
+  const brevoSenderEmail =
+    stripWrappingQuotes(process.env.BREVO_SENDER_EMAIL) || recipientEmail;
+
+  const smtpHost = stripWrappingQuotes(process.env.SMTP_HOST) || 'smtp.gmail.com';
+  const parsedPort = Number(stripWrappingQuotes(process.env.SMTP_PORT));
   const port = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 587;
+  const rawSecure = stripWrappingQuotes(process.env.SMTP_SECURE);
   const isSecure =
-    process.env.SMTP_SECURE !== undefined
-      ? process.env.SMTP_SECURE.trim().toLowerCase() === 'true'
-      : port === 465;
+    rawSecure !== undefined ? rawSecure.toLowerCase() === 'true' : port === 465;
 
-  const smtpUser = process.env.SMTP_USER ? process.env.SMTP_USER.trim() : undefined;
-  const smtpPass = process.env.SMTP_PASS ? process.env.SMTP_PASS.replace(/\s+/g, '') : undefined;
+  const smtpUser = stripWrappingQuotes(process.env.SMTP_USER);
+  const rawPass = stripWrappingQuotes(process.env.SMTP_PASS);
+  const smtpPass = rawPass ? rawPass.replace(/\s+/g, '') : undefined;
 
   const isPlaceholderUser = !smtpUser || PLACEHOLDER_USERS.has(smtpUser.toLowerCase());
   const isPlaceholderPass = !smtpPass || PLACEHOLDER_PASSWORDS.has(smtpPass.toLowerCase());
+  const isSmtpConfigured = Boolean(
+    smtpUser && smtpPass && !isPlaceholderUser && !isPlaceholderPass
+  );
+
+  const isResendConfigured = Boolean(
+    resendApiKey && resendApiKey !== 'MY_RESEND_API_KEY'
+  );
+  const isBrevoConfigured = Boolean(
+    brevoApiKey && brevoApiKey !== 'MY_BREVO_API_KEY'
+  );
 
   return {
     recipientEmail,
+    resendApiKey,
+    resendFromEmail,
+    isResendConfigured,
+    brevoApiKey,
+    brevoSenderEmail,
+    isBrevoConfigured,
     smtpHost,
     port,
     isSecure,
     smtpUser,
     smtpPass,
-    isConfigured: Boolean(smtpUser && smtpPass && !isPlaceholderUser && !isPlaceholderPass),
+    isSmtpConfigured,
     isPlaceholderUser,
-    isPlaceholderPass
+    isPlaceholderPass,
+    isConfigured: isResendConfigured || isBrevoConfigured || isSmtpConfigured
   };
 }
 
 export function logSmtpConfigStatus(): void {
-  const cfg = getSmtpConfig();
+  const cfg = getMailConfig();
+  if (cfg.isResendConfigured) {
+    console.log(
+      `[Contact Mail Config] transport=Resend-HTTPS from=${cfg.resendFromEmail} receiver=${cfg.recipientEmail}`
+    );
+    return;
+  }
+  if (cfg.isBrevoConfigured) {
+    console.log(
+      `[Contact Mail Config] transport=Brevo-HTTPS sender=${cfg.brevoSenderEmail} receiver=${cfg.recipientEmail}`
+    );
+    return;
+  }
+
   const userStatus = !cfg.smtpUser
     ? 'NOT SET'
     : cfg.isPlaceholderUser
@@ -88,9 +139,9 @@ export function logSmtpConfigStatus(): void {
   console.log(
     `[Contact SMTP Config] host=${cfg.smtpHost} port=${cfg.port} secure=${cfg.isSecure} user=${userStatus} pass=${passStatus} receiver=${cfg.recipientEmail}`
   );
-  if (!cfg.isConfigured) {
+  if (!cfg.isSmtpConfigured) {
     console.warn(
-      '[Contact SMTP Config] Warning: SMTP_USER and/or SMTP_PASS are missing or still set to placeholder values. Contact form emails will fail until valid credentials are set in .env.'
+      '[Contact SMTP Config] Warning: No valid email transport configured. Set RESEND_API_KEY (recommended for Render), BREVO_API_KEY, or valid SMTP_USER/SMTP_PASS.'
     );
   }
 }
@@ -106,6 +157,131 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, errorMessage: str
     if (timer) {
       clearTimeout(timer);
     }
+  }
+}
+
+function buildEmailContent(newMessage: ContactMessage) {
+  const safeDisplayName = sanitizeDisplayName(newMessage.name);
+  const safeHtmlName = escapeHtml(newMessage.name);
+  const safeHtmlEmail = escapeHtml(newMessage.email);
+  const safeHtmlSubject = escapeHtml(newMessage.subject);
+  const safeHtmlMessage = escapeHtml(newMessage.message);
+
+  const subjectLine = `[Portfolio Contact] ${newMessage.subject}`;
+  const textBody =
+    `You received a new message from your portfolio contact form:\n\n` +
+    `Name: ${newMessage.name}\n` +
+    `Email: ${newMessage.email}\n` +
+    `Subject: ${newMessage.subject}\n\n` +
+    `Message:\n${newMessage.message}\n\n` +
+    `Sent at: ${new Date().toLocaleString()}`;
+
+  const htmlBody = `
+    <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; background-color: #080d1a; color: #f1f5f9; border-radius: 16px; border: 1px solid rgba(168,85,247,0.3);">
+      <div style="border-bottom: 2px solid #334155; padding-bottom: 16px; margin-bottom: 20px;">
+        <h2 style="color: #c084fc; margin: 0 0 6px 0; font-size: 20px;">📬 New Message from Portfolio</h2>
+        <p style="color: #94a3b8; margin: 0; font-size: 13px;">Someone filled out the contact form on your portfolio website.</p>
+      </div>
+      <div style="margin-bottom: 16px;">
+        <p style="margin: 6px 0;"><strong style="color: #38bdf8;">Name:</strong> ${safeHtmlName}</p>
+        <p style="margin: 6px 0;"><strong style="color: #38bdf8;">Email:</strong> <a href="mailto:${safeHtmlEmail}" style="color: #a855f7; text-decoration: none;">${safeHtmlEmail}</a></p>
+        <p style="margin: 6px 0;"><strong style="color: #38bdf8;">Subject:</strong> ${safeHtmlSubject}</p>
+      </div>
+      <div style="padding: 16px; background-color: #030712; border-left: 4px solid #a855f7; border-radius: 8px; margin-top: 16px;">
+        <p style="margin: 0; white-space: pre-wrap; font-size: 14px; line-height: 1.6; color: #e2e8f0;">${safeHtmlMessage}</p>
+      </div>
+      <div style="margin-top: 24px; padding-top: 12px; border-top: 1px solid #1e293b; font-size: 11px; color: #64748b; text-align: center;">
+        Received on ${new Date().toLocaleString()} • Portfolio Contact Service
+      </div>
+    </div>
+  `;
+
+  return { safeDisplayName, subjectLine, textBody, htmlBody };
+}
+
+async function sendViaResend(
+  cfg: ReturnType<typeof getMailConfig>,
+  newMessage: ContactMessage,
+  content: ReturnType<typeof buildEmailContent>
+): Promise<void> {
+  console.log(`[Contact API] Submitting email via Resend HTTPS API to ${cfg.recipientEmail}...`);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+
+  try {
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${cfg.resendApiKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        from: `${content.safeDisplayName} via Portfolio <${cfg.resendFromEmail}>`,
+        to: [cfg.recipientEmail],
+        reply_to: `${content.safeDisplayName} <${newMessage.email}>`,
+        subject: content.subjectLine,
+        text: content.textBody,
+        html: content.htmlBody
+      }),
+      signal: controller.signal
+    });
+
+    const body = await response.json().catch(() => null);
+    if (!response.ok || !body?.id) {
+      throw new Error(
+        `Resend API error (${response.status}): ${body?.message || body?.name || 'Unknown error'}`
+      );
+    }
+
+    console.log(`[Contact API] Resend API accepted email: id=${body.id}`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function sendViaBrevo(
+  cfg: ReturnType<typeof getMailConfig>,
+  newMessage: ContactMessage,
+  content: ReturnType<typeof buildEmailContent>
+): Promise<void> {
+  console.log(`[Contact API] Submitting email via Brevo HTTPS API to ${cfg.recipientEmail}...`);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+
+  try {
+    const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        'api-key': cfg.brevoApiKey!,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        sender: {
+          name: `${content.safeDisplayName} via Portfolio`,
+          email: cfg.brevoSenderEmail
+        },
+        to: [{ email: cfg.recipientEmail }],
+        replyTo: {
+          name: content.safeDisplayName,
+          email: newMessage.email
+        },
+        subject: content.subjectLine,
+        textContent: content.textBody,
+        htmlContent: content.htmlBody
+      }),
+      signal: controller.signal
+    });
+
+    const body = await response.json().catch(() => null);
+    if (!response.ok || !body?.messageId) {
+      throw new Error(
+        `Brevo API error (${response.status}): ${body?.message || body?.code || 'Unknown error'}`
+      );
+    }
+
+    console.log(`[Contact API] Brevo API accepted email: messageId=${body.messageId}`);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -183,14 +359,14 @@ contactRouter.post('/contact', async (req: Request, res: Response) => {
       `[Contact API] New message received id=${newMessage.id} from="${newMessage.name}" <${newMessage.email}> subject="${newMessage.subject}"`
     );
 
-    const cfg = getSmtpConfig();
+    const cfg = getMailConfig();
 
-    if (!cfg.isConfigured || !cfg.smtpUser || !cfg.smtpPass) {
+    if (!cfg.isConfigured) {
       const reason = cfg.isPlaceholderUser
         ? 'SMTP_USER is missing or still set to placeholder (your-email@gmail.com)'
         : cfg.isPlaceholderPass
           ? 'SMTP_PASS is missing or still set to placeholder'
-          : 'SMTP credentials are missing';
+          : 'No valid email transport configured';
       console.error(`[Contact API] Email delivery aborted: ${reason}`);
       res.status(503).json({
         success: false,
@@ -208,11 +384,56 @@ contactRouter.post('/contact', async (req: Request, res: Response) => {
       return;
     }
 
+    const content = buildEmailContent(newMessage);
+
+    // 1) Prefer HTTPS Email APIs when configured (works on Render Free Tier where SMTP ports 25/465/587 are blocked)
+    if (cfg.isResendConfigured) {
+      try {
+        await sendViaResend(cfg, newMessage, content);
+        newMessage.emailSent = true;
+        res.status(200).json({
+          success: true,
+          message: 'Thank you for reaching out! Your message has been sent successfully.',
+          data: newMessage
+        });
+        return;
+      } catch (resendError: any) {
+        console.error('[Contact API] Resend delivery failed:', resendError?.message || resendError);
+        res.status(502).json({
+          success: false,
+          error: 'Failed to deliver your message via email. Please try again later or email directly.'
+        });
+        return;
+      }
+    }
+
+    if (cfg.isBrevoConfigured) {
+      try {
+        await sendViaBrevo(cfg, newMessage, content);
+        newMessage.emailSent = true;
+        res.status(200).json({
+          success: true,
+          message: 'Thank you for reaching out! Your message has been sent successfully.',
+          data: newMessage
+        });
+        return;
+      } catch (brevoError: any) {
+        console.error('[Contact API] Brevo delivery failed:', brevoError?.message || brevoError);
+        res.status(502).json({
+          success: false,
+          error: 'Failed to deliver your message via email. Please try again later or email directly.'
+        });
+        return;
+      }
+    }
+
+    // 2) Fallback to Nodemailer SMTP (used locally or on hosts allowing outbound SMTP)
     const transporter = nodemailer.createTransport({
       host: cfg.smtpHost,
       port: cfg.port,
       secure: cfg.isSecure,
       requireTLS: !cfg.isSecure && cfg.port === 587,
+      family: 4,
       auth: {
         user: cfg.smtpUser,
         pass: cfg.smtpPass
@@ -220,7 +441,7 @@ contactRouter.post('/contact', async (req: Request, res: Response) => {
       connectionTimeout: 10000,
       greetingTimeout: 10000,
       socketTimeout: 15000
-    });
+    } as nodemailer.TransportOptions);
 
     console.log(
       `[Contact API] Verifying SMTP connection (${cfg.smtpHost}:${cfg.port}, secure=${cfg.isSecure}, user=${cfg.smtpUser})...`
@@ -247,49 +468,19 @@ contactRouter.post('/contact', async (req: Request, res: Response) => {
       return;
     }
 
-    const safeDisplayName = sanitizeDisplayName(newMessage.name);
-    const safeHtmlName = escapeHtml(newMessage.name);
-    const safeHtmlEmail = escapeHtml(newMessage.email);
-    const safeHtmlSubject = escapeHtml(newMessage.subject);
-    const safeHtmlMessage = escapeHtml(newMessage.message);
-
     const mailOptions = {
       from: {
-        name: `${safeDisplayName} via Portfolio`,
-        address: cfg.smtpUser
+        name: `${content.safeDisplayName} via Portfolio`,
+        address: cfg.smtpUser!
       },
       to: cfg.recipientEmail,
       replyTo: {
-        name: safeDisplayName,
+        name: content.safeDisplayName,
         address: newMessage.email
       },
-      subject: `[Portfolio Contact] ${newMessage.subject}`,
-      text:
-        `You received a new message from your portfolio contact form:\n\n` +
-        `Name: ${newMessage.name}\n` +
-        `Email: ${newMessage.email}\n` +
-        `Subject: ${newMessage.subject}\n\n` +
-        `Message:\n${newMessage.message}\n\n` +
-        `Sent at: ${new Date().toLocaleString()}`,
-      html: `
-        <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; background-color: #080d1a; color: #f1f5f9; border-radius: 16px; border: 1px solid rgba(168,85,247,0.3);">
-          <div style="border-bottom: 2px solid #334155; padding-bottom: 16px; margin-bottom: 20px;">
-            <h2 style="color: #c084fc; margin: 0 0 6px 0; font-size: 20px;">📬 New Message from Portfolio</h2>
-            <p style="color: #94a3b8; margin: 0; font-size: 13px;">Someone filled out the contact form on your portfolio website.</p>
-          </div>
-          <div style="margin-bottom: 16px;">
-            <p style="margin: 6px 0;"><strong style="color: #38bdf8;">Name:</strong> ${safeHtmlName}</p>
-            <p style="margin: 6px 0;"><strong style="color: #38bdf8;">Email:</strong> <a href="mailto:${safeHtmlEmail}" style="color: #a855f7; text-decoration: none;">${safeHtmlEmail}</a></p>
-            <p style="margin: 6px 0;"><strong style="color: #38bdf8;">Subject:</strong> ${safeHtmlSubject}</p>
-          </div>
-          <div style="padding: 16px; background-color: #030712; border-left: 4px solid #a855f7; border-radius: 8px; margin-top: 16px;">
-            <p style="margin: 0; white-space: pre-wrap; font-size: 14px; line-height: 1.6; color: #e2e8f0;">${safeHtmlMessage}</p>
-          </div>
-          <div style="margin-top: 24px; padding-top: 12px; border-top: 1px solid #1e293b; font-size: 11px; color: #64748b; text-align: center;">
-            Received on ${new Date().toLocaleString()} • Portfolio Contact Service
-          </div>
-        </div>
-      `
+      subject: content.subjectLine,
+      text: content.textBody,
+      html: content.htmlBody
     };
 
     try {
