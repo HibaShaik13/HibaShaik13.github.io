@@ -7,7 +7,7 @@ import skillNovaImg from '../assets/images/skill_nova_dashboard_1785775088758.jp
 import roadPlanningImg from '../assets/images/road_planning_graph_1785775111348.jpg';
 
 export const ASSET_IMAGES = {
-  profile: '/assets/aistudio/image_d01f6eb6.png',
+  profile: '/assets/aistudio/profile_portrait.jpg',
   sentinel_drive: sentinelDriveImg,
   autoresearch: autoResearchImg,
   encryption: encryptionImg,
