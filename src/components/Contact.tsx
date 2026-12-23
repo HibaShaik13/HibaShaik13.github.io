@@ -251,7 +251,7 @@ export const Contact: React.FC = () => {
                 <div className="min-w-0">
                   <div className="text-[11px] text-slate-400 font-semibold">Location</div>
                   <div className="text-xs sm:text-sm font-bold text-white truncate">
-                    Bengaluru, Karnataka, India
+                    Guntur, Andhra Pradesh, India
                   </div>
                 </div>
               </div>
